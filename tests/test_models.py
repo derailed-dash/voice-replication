@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from voice_replication.config import Settings
+from voice_replication.config import Settings, get_settings
 from voice_replication.models import (
     AudioStats,
     DialogueScript,
@@ -22,7 +22,14 @@ from voice_replication.models import (
 class TestSettings:
     """Verify environment configuration loading and derived path helpers."""
 
-    def test_default_settings_values(self, tmp_path: Path) -> None:
+    def test_default_settings_values(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        for var in (
+            "VOICE_REP_GEMINI_API_KEY",
+            "VOICE_REP_DEFAULT_VOICE",
+            "VOICE_REP_CATALOGUE_PATH",
+            "VOICE_REP_ENV_FILE",
+        ):
+            monkeypatch.delenv(var, raising=False)
         settings = Settings(
             _env_file=None,  # type: ignore[call-arg]
             gemini_api_key="test-key-123",
@@ -41,11 +48,137 @@ class TestSettings:
         assert settings.audio_dir_for_alias("dazbo") == tmp_path / "data" / "audio" / "dazbo"
 
     def test_strips_surrounding_quotes_from_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for var in (
+            "VOICE_REP_GEMINI_API_KEY",
+            "VOICE_REP_DEFAULT_VOICE",
+            "VOICE_REP_CATALOGUE_PATH",
+            "VOICE_REP_ENV_FILE",
+        ):
+            monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("GEMINI_API_KEY", '"AQ.quoted-key-value"')
         monkeypatch.setenv("GCP_PROJECT_ID", "'quoted-project'")
         settings = Settings(_env_file=None)  # type: ignore[call-arg]
         assert settings.gemini_api_key == "AQ.quoted-key-value"
         assert settings.gcp_project_id == "quoted-project"
+
+    def test_voice_rep_gemini_api_key_overrides_generic_key(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for var in (
+            "GEMINI_API_KEY",
+            "VOICE_REP_GEMINI_API_KEY",
+            "VOICE_REP_DEFAULT_VOICE",
+            "VOICE_REP_CATALOGUE_PATH",
+            "VOICE_REP_ENV_FILE",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        global_env = tmp_path / "global.env"
+        global_env.write_text(
+            'export GEMINI_API_KEY="other-project-key"\n'
+            'export VOICE_REP_GEMINI_API_KEY="dedicated-voice-key"\n',
+            encoding="utf-8",
+        )
+        local_env = tmp_path / "local.env"
+        local_env.write_text('GEMINI_API_KEY="local-other-project-key"\n', encoding="utf-8")
+
+        settings = Settings(_env_file=(global_env, local_env))  # type: ignore[call-arg]
+        assert settings.gemini_api_key == "dedicated-voice-key"
+
+        monkeypatch.setenv("GEMINI_API_KEY", "env-other-key")
+        monkeypatch.setenv("VOICE_REP_GEMINI_API_KEY", "env-dedicated-key")
+        settings_env = Settings(_env_file=None)  # type: ignore[call-arg]
+        assert settings_env.gemini_api_key == "env-dedicated-key"
+
+    def test_voice_rep_default_voice_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for var in ("DEFAULT_VOICE_ALIAS", "VOICE_REP_DEFAULT_VOICE"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("VOICE_REP_DEFAULT_VOICE", "presenter")
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        assert settings.default_voice_alias == "presenter"
+
+        monkeypatch.setenv("DEFAULT_VOICE_ALIAS", "narrator")
+        settings_explicit = Settings(_env_file=None)  # type: ignore[call-arg]
+        assert settings_explicit.default_voice_alias == "narrator"
+
+    def test_catalogue_path_uses_fallback_only_when_local_missing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fallback_cat = tmp_path / "global_voices.json"
+        fallback_cat.write_text('{"version": 1, "voices": {}}', encoding="utf-8")
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        (tmp_path / "rel_voices.json").write_text('{"version": 1, "voices": {}}', encoding="utf-8")
+
+        settings_empty = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            data_dir=tmp_path / "data",
+            voice_rep_catalogue_path="",  # type: ignore[arg-type]
+        )
+        assert settings_empty.voice_rep_catalogue_path is None
+        assert settings_empty.catalogue_path == tmp_path / "data" / "voices.json"
+
+        settings_tilde = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            data_dir=tmp_path / "data",
+            voice_rep_catalogue_path=Path("~/rel_voices.json"),
+        )
+        assert settings_tilde.catalogue_path == (tmp_path / "rel_voices.json")
+
+        local_cat = tmp_path / "data" / "voices.json"
+        local_cat.parent.mkdir(parents=True, exist_ok=True)
+        local_cat.write_text('{"version": 1, "voices": {}}', encoding="utf-8")
+        assert settings_tilde.catalogue_path == local_cat
+
+    def test_get_settings_merges_global_and_local_env_files(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for var in (
+            "GEMINI_API_KEY",
+            "VOICE_REP_GEMINI_API_KEY",
+            "VOICE_REP_DEFAULT_VOICE",
+            "VOICE_REP_CATALOGUE_PATH",
+            "VOICE_REP_ENV_FILE",
+            "DEFAULT_VOICE_ALIAS",
+            "DATA_DIR",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        home_dir = tmp_path / "home"
+        cwd_dir = tmp_path / "workspace"
+        home_dir.mkdir()
+        cwd_dir.mkdir()
+        monkeypatch.chdir(cwd_dir)
+
+        gemini_env = home_dir / ".gemini" / ".env"
+        gemini_env.parent.mkdir(parents=True)
+        gemini_env.write_text(
+            'export GEMINI_API_KEY="other-project-key"\n'
+            'export VOICE_REP_GEMINI_API_KEY="dedicated-global-key"\n'
+            'export VOICE_REP_DEFAULT_VOICE="global-alias"\n',
+            encoding="utf-8",
+        )
+
+        xdg_cat = home_dir / ".config" / "voice-replication" / "voices.json"
+        xdg_cat.parent.mkdir(parents=True)
+        xdg_cat.write_text('{"version": 1, "voices": {}}', encoding="utf-8")
+
+        local_env = cwd_dir / ".env"
+        local_env.write_text(
+            'GEMINI_API_KEY="local-project-key"\nDEFAULT_VOICE_ALIAS="local-alias"\n',
+            encoding="utf-8",
+        )
+
+        settings = get_settings(home_dir=home_dir, cwd=cwd_dir)
+        assert settings.gemini_api_key == "dedicated-global-key"
+        assert settings.default_voice_alias == "local-alias"
+        assert settings.catalogue_path == xdg_cat
 
 
 class TestAudioStats:

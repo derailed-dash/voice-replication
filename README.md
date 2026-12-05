@@ -38,6 +38,13 @@ A Python 3.13 library and dual-mode Rich/Typer CLI (`voice-rep`) for creating, p
 
 ## Key Links & Official References
 
+### Blog Walkthrough & Demo Videos
+
+- [Dev.to (Canonical) — How I Made a Voice Clone in Minutes, Using Google Antigravity, Gemini 3.8 Flash TTS and My Harness](https://dev.to/gde/how-i-made-a-voice-clone-in-minutes-using-google-antigravity-gemini-38-flash-tts-and-my-harness-10j3)
+- [Medium — How I Made a Voice Clone in Minutes, Using Google Antigravity, Gemini 3.8 Flash TTS and My Harness](https://medium.com/google-cloud/how-i-made-a-voice-clone-in-minutes-using-google-antigravity-gemini-3-8-flash-tts-and-my-harness-7ffa3e426f0f)
+- [YouTube Demo — Single-Speaker Voice Clone Monologue](https://youtu.be/2C-UQWglvxw)
+- [YouTube Demo — Two-Speaker Multi-Host Dialogue (*The Great Pie Heist*)](https://youtu.be/zYMSKLJCLKU)
+
 ### Google AI Studio & Gemini API Documentation
 
 - [Gemini API — Voice Replication Guide](https://aistudio.google.com/docs/voice-replication) — Stateful (`store=True`) vs stateless (`store=False`) voice replication, consent phrases by language, and best practices for 24kHz mono WAV reference audio.
@@ -161,6 +168,24 @@ make
 # Verify the full static + unit test gate (codespell, ruff, pyright, pytest)
 make check
 ```
+
+### Global / Cross-Repo CLI Usage
+
+You can install `voice-rep` globally on any workstation directly from GitHub via `uv` and call it inside other projects without cloning this repository locally:
+
+```bash
+# Install or upgrade the global voice-rep CLI
+uv tool install --upgrade git+https://github.com/derailed-dash/voice-replication.git
+```
+
+When invoked outside a `voice-replication` checkout, `get_settings()` merges existing `.env` files in precedence order (`~/.config/voice-replication/.env` -> `~/.gemini/.env` -> `<cwd>/.env`, or `VOICE_REP_ENV_FILE` if set) and supports dedicated variables so a multi-project `GEMINI_API_KEY` in another repo never shadows your voice-replication project key:
+
+| Environment Variable | Purpose |
+| :--- | :--- |
+| `VOICE_REP_GEMINI_API_KEY` | Dedicated Gemini API key for your voice-replication project (overrides `GEMINI_API_KEY`). |
+| `VOICE_REP_DEFAULT_VOICE` | Fallback default voice alias when `DEFAULT_VOICE_ALIAS` is unset (e.g. `<voice-name>`). |
+| `VOICE_REP_CATALOGUE_PATH` | Fallback path to `voices.json` when `<cwd>/data/voices.json` does not exist (defaults to `~/.config/voice-replication/voices.json` if present). |
+| `VOICE_REP_ENV_FILE` | Explicit path to a single `.env` file, bypassing automatic `.env` discovery. |
 
 ## Common Scenarios: CLI (`make`) vs Google AI Studio
 
