@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -99,11 +100,14 @@ def generate_bucket_architect_commands(settings: Settings) -> dict[str, Any]:
         f"--encryption-enforcement-file=encryption_enforcement.json"
     )
 
+    owner_label = (
+        re.sub(r"[^a-z0-9_-]", "-", settings.default_voice_alias.lower()).strip("-") or "owner"
+    )
     update_labels_cmd = (
         f"{GCS_ARCHITECT_ATTRIBUTION} "
         f"gcloud storage buckets update gs://{bucket} "
         f"--project={project} "
-        f"--update-labels=app=voice-replication,owner=dazbo"
+        f"--update-labels=app=voice-replication,owner={owner_label}"
     )
 
     return {
