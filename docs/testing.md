@@ -53,7 +53,7 @@ make check
 
 ## Tier 1.5 Calibrated Decision Rubric (`eval_rubric.py`)
 
-Tier 1.5 reads the canonical tagged `B1`–`B9` table directly from [SPEC.md](../SPEC.md) via `tiered-rubric-loop`:
+Tier 1.5 reads the canonical tagged `B1`–`B9` table directly from [SPEC.md](../SPEC.md) via the optional `tiered-rubric-loop` skill (`~/.gemini/config/skills/tiered-rubric-loop/scripts/eval_rubric.py`). Contributors or CI runners without that local skill installed can skip Tier 1.5 and proceed directly from Tier 1 (`make check`) to Tier 2:
 
 ```bash
 # Offline dry-run check (verifies B1-B9 parsing, tag routing, and target file attachment at $0 cost)
