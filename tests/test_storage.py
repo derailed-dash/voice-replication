@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from voice_replication.config import Settings
 from voice_replication.models import StorageMode, VoiceCatalogue, VoiceRecord, VoiceType
 from voice_replication.storage import (
     GCSBackupManager,
+    _sanitise_owner_label,
     generate_bucket_architect_commands,
     load_catalogue,
     save_catalogue,
@@ -47,6 +51,13 @@ class _FakeBucket:
         self.name = name
         self.storage_class = "STANDARD"
         self.blobs: dict[str, _FakeBlob] = {}
+        self.iam_configuration = SimpleNamespace(
+            uniform_bucket_level_access_enabled=False,
+            public_access_prevention="unspecified",
+        )
+        self.soft_delete_policy = SimpleNamespace(retention_duration_seconds=0)
+        self.encryption = SimpleNamespace(customer_supplied_encryption_enforcement_config=None)
+        self.labels: dict[str, str] = {}
 
     def blob(self, blob_name: str) -> _FakeBlob:
         if blob_name not in self.blobs:
@@ -57,11 +68,17 @@ class _FakeBucket:
 class _FakeStorageClient:
     def __init__(self) -> None:
         self.buckets: dict[str, _FakeBucket] = {}
+        self.created_locations: dict[str, str] = {}
 
     def bucket(self, name: str) -> _FakeBucket:
         if name not in self.buckets:
             self.buckets[name] = _FakeBucket(name)
         return self.buckets[name]
+
+    def create_bucket(self, bucket: _FakeBucket, *, location: str) -> _FakeBucket:
+        self.buckets[bucket.name] = bucket
+        self.created_locations[bucket.name] = location
+        return bucket
 
 
 class TestLocalCataloguePersistence:
@@ -181,9 +198,12 @@ class TestBucketArchitectCommands:
     """Verify attributed `gcloud` preflight and creation commands per GCS skill."""
 
     def test_generate_bucket_architect_commands_includes_attribution_and_flags(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.delenv("VOICE_REP_DEFAULT_VOICE", raising=False)
+        monkeypatch.delenv("DEFAULT_VOICE_ALIAS", raising=False)
         settings = Settings(
+            _env_file=None,  # type: ignore[call-arg]
             gcp_project_id="test-gcp-project",
             gcs_bucket_name="test-voice-replication",
             gcs_location="europe-west2",
@@ -197,4 +217,35 @@ class TestBucketArchitectCommands:
         assert "--uniform-bucket-level-access" in cmds["create_bucket_cmd"]
         assert "--public-access-prevention" in cmds["create_bucket_cmd"]
         assert "--soft-delete-duration=7d" in cmds["create_bucket_cmd"]
+        assert "--update-labels=app=voice-replication,owner=primary" in cmds["update_labels_cmd"]
         assert len(cmds["preflight_cmds"]) >= 4
+
+    def test_sanitise_owner_label_and_provision_bucket_labels(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("VOICE_REP_DEFAULT_VOICE", raising=False)
+        monkeypatch.delenv("DEFAULT_VOICE_ALIAS", raising=False)
+        assert _sanitise_owner_label("My Voice Alias!") == "my-voice-alias"
+        assert _sanitise_owner_label("!!!") == "owner"
+
+        long_alias = "a" * 62 + "-overflow"
+        sanitised_long = _sanitise_owner_label(long_alias)
+        assert len(sanitised_long) <= 63
+        assert not sanitised_long.endswith("-")
+        assert sanitised_long == "a" * 62
+
+        settings = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            gcp_project_id="test-gcp-project",
+            gcs_bucket_name="test-voice-replication",
+            default_voice_alias="My Custom Presenter",
+            data_dir=tmp_path / "data",
+        )
+        fake_gcs = _FakeStorageClient()
+        manager = GCSBackupManager(settings=settings, storage_client=fake_gcs)
+        result = manager.provision_bucket()
+
+        assert result["created"] is True
+        bucket = fake_gcs.buckets["test-voice-replication"]
+        assert bucket.labels == {"app": "voice-replication", "owner": "my-custom-presenter"}
+        assert fake_gcs.created_locations["test-voice-replication"] == "europe-west2"

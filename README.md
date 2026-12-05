@@ -33,7 +33,7 @@ A Python 3.13 library and dual-mode Rich/Typer CLI (`voice-rep`) for creating, p
 | [TODO.md](TODO.md) | Ordered project task list and verification checkpoints |
 | [tasks/plan.md](tasks/plan.md) | Technical implementation plan, dependency mapping, and risk register |
 | [docs/architecture-and-walkthrough.md](docs/architecture-and-walkthrough.md) | Architectural Decision Records (ADRs), storage class analysis, and data models |
-| [docs/testing.md](docs/testing.md) | Two-tier verification strategy, TDD cycle, and test suite guide |
+| [docs/testing.md](docs/testing.md) | Three-tier verification strategy, TDD cycle, and test suite guide |
 | [deployment/README.md](deployment/README.md) | GCP project setup, API enablement, collaborator sharing, Coldline bucket provisioning, and `git-crypt` |
 
 ## Key Links & Official References
@@ -342,12 +342,13 @@ Because stateful (`store=True`) voices live at the **Google Cloud project level*
 
 ## Verification, Rubrics & Loopy TDD Workflow
 
-This repository uses a bounded **Loopy + TDD Vertical Slice** workflow (`Observe -> Choose -> Act -> Verify -> Record -> Stop`) defined in [LOOPS.md](LOOPS.md) and detailed in [docs/testing.md](docs/testing.md):
+This repository uses a bounded **Tiered TDD Vertical Slice Loop** (`Observe -> Choose -> Act -> Verify -> Record -> Stop`) defined in [LOOPS.md](LOOPS.md) and detailed in [docs/testing.md](docs/testing.md):
 
 1. **Red -> Green -> Refactor Slice Execution**: Each slice in [TODO.md](TODO.md) begins with a failing `pytest` test before production code is written, modifying one semantic behaviour per pass.
-2. **Tier 1 Mechanical Gate (`make check`, \$0 Cost)**: Runs `codespell`, `ruff check`, `pyright`, and `pytest --cov` (`>=85%` coverage gate). Any failure short-circuits immediately before semantic review.
-3. **Tier 2 Stateless Semantic Rubric (`B1`–`B7`)**: Once Tier 1 passes, a fresh stateless `research` Critic subagent (without builder history) audits the repository against 7 binary `PASS`/`FAIL` assertions (`B1`–`B7`) defined in [SPEC.md](SPEC.md) and [docs/testing.md](docs/testing.md).
-4. **Circuit Breakers & Receipts**: Loops stop when 100% of Tier 1 and Tier 2 (`B1`–`B7`) checks pass, after 5 passes per slice, or after 2 consecutive passes without progress, recording pass deltas in `.cache/loops/last_receipt.md`.
+2. **Tier 1 Mechanical Gate (`make check`, \$0 Cost)**: Runs `codespell`, `ruff check`, `pyright`, and `pytest --cov` (`>=85%` coverage gate). Any failure short-circuits immediately before semantic screening.
+3. **Tier 1.5 Calibrated Decision Rubric (`eval_rubric.py`)**: Evaluates non-`[det]` assertions in [SPEC.md](SPEC.md) (`B1`–`B9`) in a single prefill pass using `gemini-decision-1` (`0` output tokens), resolving clear mechanical/doc passes immediately and flagging regressions (`FAIL_FAST`) or uncertain items.
+4. **Tier 2 Stateless Semantic Critic (`[arch]` & Escalations)**: Once Tier 1.5 clears, a fresh stateless `research` Critic subagent (without builder history) audits grey-zone escalations and final `[arch]` / `[security]` invariants (`B2`, `B3`, `B5`, `B6`, `B8`).
+5. **Circuit Breakers & Continuous Ratchet**: Loops stop when Tier 1, Tier 1.5, and Tier 2 (`B1`–`B9`) pass (`Success`), after 5 passes per slice, or after 2 consecutive passes without progress across failure count, `ratchet_score`, and `min_critical_score`.
 
 ## Troubleshooting
 

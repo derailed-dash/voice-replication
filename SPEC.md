@@ -155,26 +155,35 @@ We combine **`test-driven-development`** (`Red -> Green -> Refactor`) with **`lo
      1. **RED**: Write the `pytest` unit/integration tests for the slice first (`uv run pytest tests/test_<slice>.py`) and confirm they fail for the expected reason.
      2. **GREEN**: Implement the minimal production code in `src/voice_replication/<slice>.py` to make the tests pass (one semantic behaviour per pass).
      3. **REFACTOR**: Clean up types, docstrings, and duplication while keeping tests green.
-3. **Two-Tier Verification Gate (Short-Circuiting)**:
+3. **Three-Tier Verification Gate (Tier 1 -> Tier 1.5 -> Tier 2)**:
    - **Tier 1 — Deterministic Mechanical Gate (Run First, \$0 Cost)**:
-     - `uvx codespell@latest -s`
-     - `uvx ruff@latest check --fix .`
+     - `uv run codespell -s`
+     - `uv run ruff check --fix .`
      - `uv run pyright`
-     - `uv run pytest --cov=voice_replication` (via `make check`).
+     - `uv run pytest -m "not live" --cov=voice_replication` (via `make check`).
      - If any Tier 1 check fails, short-circuit immediately and fix before moving on.
+   - **Tier 1.5 — Calibrated Decision Rubric (`eval_rubric.py`, `gemini-decision-1`)**:
+     - Evaluates all non-`[det]` `B1`–`B9` assertions below in a single prefill pass (`0` output/thinking tokens) via `uv run ~/.gemini/config/skills/tiered-rubric-loop/scripts/eval_rubric.py --json` (`BypassSandbox: true`; degrades gracefully to Tier 2 on exit `3` if `GEMINI_API_KEY` or quota is unavailable).
+     - Mechanical/doc checks (`[mech]`, `[docs]`) pass terminally when `P(yes) >= 0.90` and `confidence >= 0.80`; obvious omissions return `FAIL_FAST` (`P(yes) <= 0.20`); critical `[arch]` / `[security]` checks return `PROVISIONAL_ARCH_PASS` and defer final sign-off to Tier 2; uncertain assertions (`ESCALATE_L2_FLASH` / `ESCALATE_L2_ARCH`) escalate selectively.
    - **Tier 2 — Stateless Semantic Critic (Fresh Context)**:
-     - Once all slices pass Tier 1, invoke a fresh, stateless `research` subagent (or `local-code-review` pass) without builder history to evaluate the codebase against the 7 binary `PASS`/`FAIL` assertions (`B1`–`B7`) derived from the Success Criteria in [SPEC.md](SPEC.md):
-       - **`B1` (Modern Python 3.13 & Module Docstrings)**: All `.py` files in `src/voice_replication/` and `tests/` have top-of-module docstrings and use PEP 585/604 built-in generics (`list[...]`, `dict[...]`, `X | None`) without importing `List`, `Dict`, `Optional`, `Tuple`, or `Union` from `typing`.
-       - **`B2` (Latest Gemini Models & Interactions API)**: Uses `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, and `gemini-3.5-transcribe` via `google-genai` (`client.voices.*` and `client.interactions.create`), with zero usage of legacy `generateContent` or downgraded models.
-       - **`B3` (Audio Pre-Flight & Duration Guard)**: `audio.py` normalises input audio to **24kHz (`24000` Hz), mono (`1` channel), 16-bit PCM WAV (`pcm_s16le`)** and strictly enforces the **10.0s to 30.0s** reference duration window.
-       - **`B4` (GCS Storage-Class-Aware Persistence)**: `storage.py` configures the bucket in `europe-west2` (`<your-project>`) with `COLDLINE` default storage class (`--uniform-bucket-level-access`, `--public-access-prevention`, `--soft-delete-duration=7d`) and explicitly overrides `voices.json` to `STANDARD` storage class (`blob.storage_class = "STANDARD"`) on upload while keeping `.wav` blobs on `COLDLINE`.
-       - **`B5` (Agent-Aware CLI Ergonomics)**: Every CLI command in `cli.py` supports `--json` (emitting valid JSON on `stdout`), mutating commands (`prep-audio`, `create`, `design`, `refresh`, `delete`, `speak`, `dialogue`, `sync`) support `--dry-run`, and errors emit actionable hints on `stderr`.
-       - **`B6` (Documentation & Visual Standards)**: Core documentation (`README.md`, `docs/architecture-and-walkthrough.md`, `docs/testing.md`, `deployment/README.md`) uses UK English, has a blank line after every markdown heading, uses relative paths (zero `file:///` URIs), embeds the generated PNG diagram (`docs/images/architecture.png`) with zero Mermaid/ASCII diagrams, and links to all referenced official Google AI Studio & GCS documentation.
-       - **`B7` (Security & Secret Hygiene)**: `.gitignore` excludes `.env`, `data/`, `output/`, and `.cache/`, and `.gitattributes` configures `git-crypt` for `.env.enc`.
+     - Spawns a fresh, read-only `research` subagent (without builder history) using `Model: "flash"` for mechanical grey-zone escalations, or `Model: "inherit"` (or `Model: "pro"` for frontier escalation) for `[arch]` / `[security]` escalations and one final sign-off pass once Tier 1.5 is green.
+
+| ID | Falsifiable Condition | Verification Target |
+| :--- | :--- | :--- |
+| `B1 [det]` | Static gates (`codespell`, `ruff`, `pyright`) and offline `pytest` pass with 0 errors and `>=85%` coverage, enforcing PEP 585/604 typing (`list[...]`, `dict[...]`, `X \| None`) across `src/` and `tests/` | `make check` |
+| `B2 [arch]` | Uses `google-genai` (`client.voices.*` and `client.interactions.create`) exclusively with `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, and `gemini-3.5-transcribe`, with zero legacy `generateContent` or downgraded models | `src/voice_replication/client.py`, `src/voice_replication/config.py`, `tests/test_client.py` |
+| `B3 [arch]` | Audio pre-flight (`prep-audio`) transcribes speaker consent audio via `gemini-3.5-transcribe` (`--verify-consent` default) and enforces normalised `SequenceMatcher` similarity `>=0.88` (`DEFAULT_SIMILARITY_THRESHOLD`) against the canonical consent statement | `src/voice_replication/consent.py`, `src/voice_replication/cli.py`, `tests/test_consent.py` |
+| `B4 [det]` | Audio pre-flight normalises input clips to 24,000 Hz, mono (1 channel), 16-bit PCM WAV (`pcm_s16le`) and enforces the 10.0s–30.0s reference duration bounds | `src/voice_replication/audio.py`, `tests/test_audio.py` |
+| `B5 [arch]` | Voice catalogue tracks stateful (`store=True`, 365-day TTL) vs stateless (`store=False`, 7-day TTL) and Voice Design personas, and `config.py` gives `VOICE_REP_GEMINI_API_KEY` precedence over generic `GEMINI_API_KEY` across workspaces | `src/voice_replication/models.py`, `src/voice_replication/config.py`, `tests/test_models.py` |
+| `B6 [arch]` | GCS backup targets regional `europe-west2` with Uniform Bucket-Level Access, enforced Public Access Prevention, `COLDLINE` default storage class for `.wav` clips, and explicit `blob.storage_class = "STANDARD"` override on `voices.json` | `src/voice_replication/storage.py`, `tests/test_storage.py` |
+| `B7 [mech]` | Every CLI command supports `--json` (valid JSON on `stdout`), mutating commands support `--dry-run`, and errors emit actionable hints on `stderr` | `src/voice_replication/cli.py`, `tests/test_cli.py` |
+| `B8 [security]` | `.gitignore` excludes plaintext secrets and biometric audio (`data/`, `output/`, `*.wav`, `*.mp3`, `.cache/`), `.gitattributes` configures `git-crypt` for `*.enc`, and tracked configuration (`.env.template`, `src/voice_replication/config.py`) contains zero hardcoded personal GCP project IDs or API keys | `.gitignore`, `.gitattributes`, `.env.template`, `src/voice_replication/config.py` |
+| `B9 [docs]` | Core documentation (`README.md`, `SPEC.md`, `docs/architecture-and-walkthrough.md`, `docs/testing.md`, `deployment/README.md`) uses English (UK) spelling, has a blank line after every Markdown heading, uses relative links (zero `file:///` URIs), embeds `docs/images/architecture.png` with zero Mermaid/ASCII diagrams, and documents all `VOICE_REP_*` env vars and official references | `README.md`, `SPEC.md`, `docs/architecture-and-walkthrough.md`, `docs/testing.md`, `deployment/README.md`, `docs/images/architecture.png`, `AGENTS.md` |
+
 4. **Circuit Breaker Trio (Stopping Conditions)**:
-   - **Target Gate**: 100% of Tier 1 and Tier 2 binary assertions pass (`>=85%` test coverage).
+   - **Target Gate**: Tier 1 passes (`make check`, `>=85%` coverage), Tier 1.5 exits `0`, and all `[arch]` / `[security]` assertions clear their final Tier 2 sign-off.
    - **Budget Cap**: Maximum **4–5 passes** per slice.
-   - **Stall Detector**: Trip the circuit breaker and escalate if the pass rate fails to improve across **2 consecutive passes**.
+   - **Stall Detector**: Trip the circuit breaker and escalate if failing assertion count fails to drop and neither `ratchet_score` (mean `P(yes)`) nor `min_critical_score` (`weakest_critical_id`) improves across **2 consecutive passes**.
 5. **Iteration Memory & Receipts**:
    - Record each pass's evidence and score deltas in `.cache/loops/last_receipt.md` (git-ignored) and output a structured **Loopy run receipt** upon completion.
 - **Test Doubles & Isolation**:

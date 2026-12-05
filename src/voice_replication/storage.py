@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,11 @@ def save_catalogue(catalogue: VoiceCatalogue, path: Path) -> Path:
     tmp_path.write_text(catalogue.model_dump_json(indent=2) + "\n", encoding="utf-8")
     tmp_path.replace(path)
     return path
+
+
+def _sanitise_owner_label(alias: str) -> str:
+    """Normalise an alias into a valid <=63-char lowercase GCS label value."""
+    return re.sub(r"[^a-z0-9_-]", "-", alias.lower()).strip("-")[:63].rstrip("-") or "owner"
 
 
 def generate_bucket_architect_commands(settings: Settings) -> dict[str, Any]:
@@ -99,11 +105,12 @@ def generate_bucket_architect_commands(settings: Settings) -> dict[str, Any]:
         f"--encryption-enforcement-file=encryption_enforcement.json"
     )
 
+    owner_label = _sanitise_owner_label(settings.default_voice_alias)
     update_labels_cmd = (
         f"{GCS_ARCHITECT_ATTRIBUTION} "
         f"gcloud storage buckets update gs://{bucket} "
         f"--project={project} "
-        f"--update-labels=app=voice-replication,owner=dazbo"
+        f"--update-labels=app=voice-replication,owner={owner_label}"
     )
 
     return {
@@ -148,7 +155,10 @@ class GCSBackupManager:
         bucket.encryption.customer_supplied_encryption_enforcement_config = (
             EncryptionEnforcementConfig(restriction_mode="FullyRestricted")
         )
-        bucket.labels = {"app": "voice-replication", "owner": "dazbo"}
+        bucket.labels = {
+            "app": "voice-replication",
+            "owner": _sanitise_owner_label(self.settings.default_voice_alias),
+        }
 
         self.client.create_bucket(bucket, location=self.settings.gcs_location)
         return {"dry_run": False, "created": True, "plan": plan}
